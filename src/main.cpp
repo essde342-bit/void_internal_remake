@@ -161,6 +161,7 @@ std::vector<Entity> GetEntities() {
         auto pawn = SafeRead<uintptr_t>(listEntry + 0x78 * (pawnHandle & 0x1FF));
         if (!pawn) continue;
 
+        // skip local player
         if (pawn == localPawn) continue;
 
         auto lifeState = SafeRead<uint8_t>(pawn + schema::m_lifeState);
@@ -352,6 +353,7 @@ HRESULT __stdcall HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, U
 
     if (!init) return oPresent(pSwapChain, SyncInterval, Flags);
 
+    // toggle menu via GetAsyncKeyState (reliable with raw input)
     static bool shiftWasDown = false;
     bool shiftDown = (GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0;
     if (shiftDown && !shiftWasDown) {
@@ -387,18 +389,40 @@ LRESULT CALLBACK hkWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 // ═══════════════════════════════════════════
-// Main Thread
+// Find CS2 Window (multiple fallbacks)
 // ═══════════════════════════════════════════
 HWND FindCS2Window() {
     HWND hwnd = nullptr;
     while (!hwnd && g_Running.load()) {
+        // try by title
         hwnd = FindWindowA(nullptr, "Counter-Strike 2");
+        // try by SDL class
+        if (!hwnd) hwnd = FindWindowA("SDL_app", nullptr);
+        // try short title
+        if (!hwnd) hwnd = FindWindowA(nullptr, "CS2");
+        // brute force: find any window owned by this process
+        if (!hwnd) {
+            DWORD myPid = GetCurrentProcessId();
+            HWND cur = nullptr;
+            while ((cur = FindWindowExA(nullptr, cur, nullptr, nullptr)) != nullptr) {
+                DWORD wndPid = 0;
+                GetWindowThreadProcessId(cur, &wndPid);
+                if (wndPid == myPid) {
+                    hwnd = cur;
+                    break;
+                }
+            }
+        }
         if (!hwnd) Sleep(100);
     }
     return hwnd;
 }
 
+// ═══════════════════════════════════════════
+// Main Thread
+// ═══════════════════════════════════════════
 DWORD WINAPI MainThread(LPVOID) {
+    // wait for client.dll
     while (g_Running.load()) {
         g_ClientBase = (uintptr_t)GetModuleHandleA("client.dll");
         if (g_ClientBase) break;
@@ -406,10 +430,11 @@ DWORD WINAPI MainThread(LPVOID) {
     }
     if (!g_ClientBase) { FreeLibraryAndExitThread(g_hModule, 0); return 0; }
 
+    // find game window
     g_hWnd = FindCS2Window();
     if (!g_hWnd) { FreeLibraryAndExitThread(g_hModule, 0); return 0; }
 
-    // dummy device to grab vtable address
+    // create dummy device to grab DX11 vtable
     WNDCLASSEX wc{ sizeof(wc), CS_CLASSDC, DefWindowProc, 0, 0,
                    GetModuleHandle(nullptr), nullptr, nullptr, nullptr, nullptr,
                    "NyxDummy", nullptr };
@@ -453,14 +478,17 @@ DWORD WINAPI MainThread(LPVOID) {
     DestroyWindow(dummy);
     UnregisterClass(wc.lpszClassName, wc.hInstance);
 
+    // hook wndproc for imgui input
     oWndProc = (WNDPROC)SetWindowLongPtr(g_hWnd, GWLP_WNDPROC, (LONG_PTR)hkWndProc);
 
+    // main loop
     while (g_Running.load()) {
         if (g_ShouldUnload.load()) break;
         if (GetAsyncKeyState(VK_END) & 0x8000) break;
         Sleep(10);
     }
 
+    // cleanup
     g_Running.store(false);
     SetWindowLongPtr(g_hWnd, GWLP_WNDPROC, (LONG_PTR)oWndProc);
     Sleep(100);
