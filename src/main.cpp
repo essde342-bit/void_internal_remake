@@ -275,7 +275,7 @@ void DrawMenu() {
     if (!g_ShowMenu.load()) return;
 
     ImGui::SetNextWindowSize({440, 420}, ImGuiCond_FirstUseEver);
-    ImGui::Begin("CS2 Internal — Nyx Build", nullptr,
+    ImGui::Begin("CS2 Internal - Nyx Build", nullptr,
         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
 
     if (ImGui::CollapsingHeader("ESP", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -306,7 +306,7 @@ void DrawMenu() {
     }
 
     ImGui::Separator();
-    ImGui::TextDisabled("Right Shift — toggle menu");
+    ImGui::TextDisabled("Right Shift - toggle menu");
     ImGui::TextDisabled("Offsets: sezzyaep/CS2-OFFSETS (auto-update)");
     ImGui::TextDisabled("Build: GitHub Actions");
 
@@ -352,7 +352,6 @@ HRESULT __stdcall HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, U
 
     if (!init) return oPresent(pSwapChain, SyncInterval, Flags);
 
-    // toggle menu — GetAsyncKeyState надёжнее чем WndProc для raw input
     static bool shiftWasDown = false;
     bool shiftDown = (GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0;
     if (shiftDown && !shiftWasDown) {
@@ -375,7 +374,7 @@ HRESULT __stdcall HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, U
 }
 
 // ═══════════════════════════════════════════
-// WndProc — только для ImGui input
+// WndProc - only for ImGui input
 // ═══════════════════════════════════════════
 WNDPROC oWndProc = nullptr;
 
@@ -410,12 +409,12 @@ DWORD WINAPI MainThread(LPVOID) {
     g_hWnd = FindCS2Window();
     if (!g_hWnd) { FreeLibraryAndExitThread(g_hModule, 0); return 0; }
 
-    // dummy device для получения адреса vtable
+    // dummy device to grab vtable address
     WNDCLASSEX wc{ sizeof(wc), CS_CLASSDC, DefWindowProc, 0, 0,
                    GetModuleHandle(nullptr), nullptr, nullptr, nullptr, nullptr,
-                   L"NyxDummy", nullptr };
+                   "NyxDummy", nullptr };
     RegisterClassEx(&wc);
-    HWND dummy = CreateWindowEx(0, wc.lpszClassName, L"", WS_OVERLAPPEDWINDOW,
+    HWND dummy = CreateWindowEx(0, wc.lpszClassName, "", WS_OVERLAPPEDWINDOW,
                                 0, 0, 100, 100, nullptr, nullptr, wc.hInstance, nullptr);
 
     DXGI_SWAP_CHAIN_DESC sd{};
