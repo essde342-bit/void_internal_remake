@@ -1,0 +1,47 @@
+name: Build CS2 Cheat
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Fetch latest offsets
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        Invoke-WebRequest -Uri "https://raw.githubusercontent.com/sezzyaep/CS2-OFFSETS/main/offsets.json" -OutFile "offsets.json"
+
+        $j = Get-Content "offsets.json" -Raw | ConvertFrom-Json
+        $c = $j.'client.dll'
+
+        $src = Get-Content "src/main.cpp" -Raw
+        $src = $src -replace 'dwEntityList\s+=\s+[0-9]+', "dwEntityList            = $($c.dwEntityList)"
+        $src = $src -replace 'dwLocalPlayerPawn\s+=\s+[0-9]+', "dwLocalPlayerPawn       = $($c.dwLocalPlayerPawn)"
+        $src = $src -replace 'dwLocalPlayerController\s+=\s+[0-9]+', "dwLocalPlayerController = $($c.dwLocalPlayerController)"
+        $src = $src -replace 'dwViewMatrix\s+=\s+[0-9]+', "dwViewMatrix            = $($c.dwViewMatrix)"
+        $src = $src -replace 'dwGameRules\s+=\s+[0-9]+', "dwGameRules             = $($c.dwGameRules)"
+        $src = $src -replace 'dwPlantedC4\s+=\s+[0-9]+', "dwPlantedC4             = $($c.dwPlantedC4)"
+        Set-Content "src/main.cpp" -Value $src
+        Write-Host "Offsets patched: EntityList=$($c.dwEntityList) LocalPawn=$($c.dwLocalPlayerPawn) ViewMatrix=$($c.dwViewMatrix)"
+
+    - name: Configure
+      run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+    - name: Build
+      run: cmake --build build --config Release
+
+    - name: Upload DLL
+      uses: actions/upload-artifact@v4
+      with:
+        name: cs2-cheat-dll
+        path: build/bin/Release/cs2_cheat.dll
+        retention-days: 30
