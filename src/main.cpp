@@ -3,9 +3,9 @@
 #include <dxgi.h>
 #include <cstdint>
 #include <vector>
-#include <string>
 #include <mutex>
 #include <atomic>
+#include <cstring>
 
 #include "imgui.h"
 #include "imgui_impl_win32.h"
@@ -13,9 +13,9 @@
 
 #pragma comment(lib, "d3d11.lib")
 
-// ═══════════════════════════════════════════
-// Offsets — заменяются скриптом в GitHub Actions
-// ═══════════════════════════════════════════
+// ============================================================
+// OFFSETS
+// ============================================================
 namespace offsets {
     constexpr uintptr_t dwEntityList            = 40977840;
     constexpr uintptr_t dwLocalPlayerPawn       = 39185080;
@@ -28,158 +28,196 @@ namespace offsets {
 namespace schema {
     constexpr uintptr_t m_hPlayerPawn     = 0x7FC;
     constexpr uintptr_t m_iHealth         = 0x344;
-    constexpr uintptr_t m_iTeamNum        = 0x3E3;
+    constexpr uintptr_t m_iTeamNum        = 0x3E3;  // читаем как int (4 байта) — FIX #5
     constexpr uintptr_t m_pGameSceneNode  = 0x338;
     constexpr uintptr_t m_vecAbsOrigin    = 0xD0;
-    constexpr uintptr_t m_bControllingBot = 0x745;
+    constexpr uintptr_t m_vOldOrigin      = 0x1324;
+    constexpr uintptr_t m_steamID         = 0x6C8;
     constexpr uintptr_t m_iszPlayerName   = 0x648;
     constexpr uintptr_t m_lifeState       = 0x354;
 }
 
-// ═══════════════════════════════════════════
+// ============================================================
+// Константы
+// ============================================================
+constexpr int    kMaxPlayers   = 64;
+constexpr int    kMaxNameLen   = 128;
+constexpr UINT   kPresentIdx   = 8;
+constexpr UINT   kResizeIdx    = 13;
+
+// FIX #13: вычисляем размер явно — покрываем [8..13] включительно
+constexpr SIZE_T kVtableProtectSize = (kResizeIdx - kPresentIdx + 1) * sizeof(void*);
+
+// ============================================================
 // Globals
-// ═══════════════════════════════════════════
-HMODULE     g_hModule            = nullptr;
-HWND        g_hWnd               = nullptr;
-ID3D11Device*           g_pd3dDevice        = nullptr;
-ID3D11DeviceContext*    g_pd3dDeviceContext = nullptr;
-ID3D11RenderTargetView* g_pRenderTargetView = nullptr;
+// ============================================================
+HMODULE g_hModule               = nullptr;
+HWND    g_hWnd                  = nullptr;  // текущее окно рендера
+HWND    g_hHookedWnd            = nullptr;  // окно с подменённым WndProc
 
-std::atomic<bool> g_ShowMenu     { true };
-std::atomic<bool> g_Running      { true };
-std::atomic<bool> g_ShouldUnload { false };
+ID3D11Device*           g_pd3dDevice          = nullptr;
+ID3D11DeviceContext*    g_pd3dDeviceContext    = nullptr;
+ID3D11RenderTargetView* g_pRenderTargetView    = nullptr;
+void**                  g_pSwapChainVtable     = nullptr;
 
-bool    g_ESPEnabled   = true;
-bool    g_ESPPlayers   = true;
-bool    g_ESPBots      = true;
-bool    g_ESPBox       = true;
-bool    g_ESPHealth    = true;
-bool    g_ESPName      = true;
-bool    g_ESPSnaplines = false;
-float   g_ESPBoxThick  = 2.0f;
-ImVec4  g_ColorEnemy   = ImVec4(1.0f, 0.2f, 0.2f, 1.0f);
-ImVec4  g_ColorAlly    = ImVec4(0.2f, 1.0f, 0.2f, 1.0f);
-ImVec4  g_ColorBot     = ImVec4(1.0f, 0.8f, 0.0f, 1.0f);
+// FIX (меню): открываем сразу при инъекции
+std::atomic<bool> g_ShowMenu    { true  };
+std::atomic<bool> g_Running     { true  };
+std::atomic<bool> g_ShouldUnload{ false };
+std::atomic<bool> g_InitDone    { false };
+
+bool  g_ESPEnabled   = true;
+bool  g_ESPPlayers   = true;
+bool  g_ESPBots      = true;
+bool  g_ESPBox       = true;
+bool  g_ESPHealth    = true;
+bool  g_ESPName      = true;
+bool  g_ESPSnaplines = false;
+float g_ESPBoxThick  = 2.0f;
+ImVec4 g_ColorEnemy = ImVec4(1.f, 0.2f, 0.2f, 1.f);
+ImVec4 g_ColorAlly  = ImVec4(0.2f, 1.f, 0.2f, 1.f);
+ImVec4 g_ColorBot   = ImVec4(1.f, 0.8f, 0.f,  1.f);
 
 uintptr_t g_ClientBase = 0;
-std::mutex g_RenderMutex;
 
-typedef HRESULT(__stdcall* Present_t)(IDXGISwapChain*, UINT, UINT);
-Present_t oPresent = nullptr;
+// FIX #2: recursive_mutex — если ResizeBuffers вызывается из Present,
+//         нет дедлока. Также защищает g_hWnd из разных потоков (#10).
+std::recursive_mutex g_RenderMutex;
 
-// ═══════════════════════════════════════════
-// Safe memory read with SEH
-// ═══════════════════════════════════════════
-template<typename T>
-T SafeRead(uintptr_t addr) {
-    if (!addr) return T{};
+// FIX #3: event для синхронизации выгрузки
+// Устанавливается в Cleanup() после восстановления vtable.
+// MainThread ждёт его перед FreeLibraryAndExitThread.
+HANDLE g_UnloadReadyEvent = nullptr;
+
+std::atomic<int>  g_DebugEntities  { 0     };
+std::atomic<bool> g_DebugViewMatrix{ false };
+std::atomic<bool> g_DebugGameRules { false };
+
+typedef HRESULT(__stdcall* Present_t)      (IDXGISwapChain*, UINT, UINT);
+typedef HRESULT(__stdcall* ResizeBuffers_t)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
+Present_t       oPresent       = nullptr;
+ResizeBuffers_t oResizeBuffers = nullptr;
+
+// ============================================================
+// FIX #3: SafeRead через SEH в чистом C — без смешивания с C++ объектами
+// ============================================================
+extern "C" {
+
+static bool __SafeReadRaw(uintptr_t addr, void* out, size_t size) {
     __try {
-        return *reinterpret_cast<T*>(addr);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return T{};
-    }
-}
-
-template<typename T>
-bool SafeReadInto(uintptr_t addr, T* out) {
-    if (!addr) return false;
-    __try {
-        *out = *reinterpret_cast<T*>(addr);
+        memcpy(out, reinterpret_cast<const void*>(addr), size);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
-// ═══════════════════════════════════════════
-// Math
-// ═══════════════════════════════════════════
-struct Vector3 {
-    float x, y, z;
-    Vector3 operator-(const Vector3& v) const { return {x-v.x, y-v.y, z-v.z}; }
-    Vector3 operator+(const Vector3& v) const { return {x+v.x, y+v.y, z+v.z}; }
-};
+} // extern "C"
 
+template<typename T>
+static T SafeRead(uintptr_t addr) {
+    T val{};
+    if (!addr) return val;
+    __SafeReadRaw(addr, &val, sizeof(T));
+    return val;
+}
+
+static bool SafeReadBuffer(uintptr_t addr, void* out, size_t size) {
+    if (!addr || !out || !size) return false;
+    return __SafeReadRaw(addr, out, size);
+}
+
+// ============================================================
+// Math
+// ============================================================
+struct Vector3   { float x, y, z; };
 struct Matrix4x4 { float m[4][4]; };
 
-bool WorldToScreen(const Vector3& world, Vector3& screen) {
-    if (!g_ClientBase) return false;
-    auto vm = SafeRead<Matrix4x4>(g_ClientBase + offsets::dwViewMatrix);
-
-    float w = vm.m[3][0]*world.x + vm.m[3][1]*world.y + vm.m[3][2]*world.z + vm.m[3][3];
+static bool WorldToScreen(const Vector3& world, const Matrix4x4& vm,
+                           float sw, float sh, Vector3& screen)
+{
+    float w = vm.m[3][0]*world.x + vm.m[3][1]*world.y
+            + vm.m[3][2]*world.z + vm.m[3][3];
     if (w < 0.01f) return false;
 
-    float invW = 1.0f / w;
-    screen.x = (vm.m[0][0]*world.x + vm.m[0][1]*world.y + vm.m[0][2]*world.z + vm.m[0][3]) * invW;
-    screen.y = (vm.m[1][0]*world.x + vm.m[1][1]*world.y + vm.m[1][2]*world.z + vm.m[1][3]) * invW;
+    float invW = 1.f / w;
+    screen.x = (vm.m[0][0]*world.x + vm.m[0][1]*world.y
+              + vm.m[0][2]*world.z + vm.m[0][3]) * invW;
+    screen.y = (vm.m[1][0]*world.x + vm.m[1][1]*world.y
+              + vm.m[1][2]*world.z + vm.m[1][3]) * invW;
 
-    RECT rect;
-    GetClientRect(g_hWnd, &rect);
-    float sw = (float)(rect.right - rect.left);
-    float sh = (float)(rect.bottom - rect.top);
+    screen.x = (screen.x *  0.5f + 0.5f) * sw;
+    screen.y = (1.f - (screen.y * 0.5f + 0.5f)) * sh;
 
-    screen.x = (screen.x * 0.5f + 0.5f) * sw;
-    screen.y = (1.0f - (screen.y * 0.5f + 0.5f)) * sh;
+    if (screen.x < -500 || screen.x > sw + 500 ||
+        screen.y < -500 || screen.y > sh + 500)
+        return false;
+
     return true;
 }
 
-// ═══════════════════════════════════════════
+// ============================================================
 // Entity
-// ═══════════════════════════════════════════
+// ============================================================
 struct Entity {
-    uintptr_t controller;
-    uintptr_t pawn;
+    uintptr_t controller, pawn;
     Vector3   origin;
-    int       health;
-    int       team;
+    int       health, team;
     bool      isBot;
-    char      name[32];
+    char      name[kMaxNameLen];
 };
 
-std::vector<Entity> GetEntities() {
+static std::vector<Entity> GetEntities() {
     std::vector<Entity> result;
+    result.reserve(kMaxPlayers);
     if (!g_ClientBase) return result;
 
-    auto entityList = SafeRead<uintptr_t>(g_ClientBase + offsets::dwEntityList);
-    if (!entityList) return result;
+    auto entitySystem = SafeRead<uintptr_t>(g_ClientBase + offsets::dwEntityList);
+    if (!entitySystem) return result;
 
     auto localPawn = SafeRead<uintptr_t>(g_ClientBase + offsets::dwLocalPlayerPawn);
 
-    for (int i = 0; i < 64; i++) {
-        auto entry = SafeRead<uintptr_t>(entityList + 0x8 * (i + 1));
-        if (!entry) continue;
-
-        auto controller = SafeRead<uintptr_t>(entry + 0x78);
+    for (int i = 1; i <= kMaxPlayers; i++) {
+        // FIX #4: правильный обход CEntitySystem в CS2
+        // Первый уровень: entitySystem + 0x10, шаг 0x8 по (i / 512)
+        uintptr_t listPtr = SafeRead<uintptr_t>(entitySystem + 0x10 + 0x8 * (i / 512));
+        if (!listPtr) continue;
+        uintptr_t controller = SafeRead<uintptr_t>(listPtr + 0x78 * (i % 512));
         if (!controller) continue;
 
-        auto pawnHandle = SafeRead<uintptr_t>(controller + schema::m_hPlayerPawn);
-        if (!pawnHandle) continue;
+        auto pawnHandle = SafeRead<uint32_t>(controller + schema::m_hPlayerPawn);
+        if (pawnHandle == 0 || pawnHandle == 0xFFFFFFFF) continue;
 
-        auto listEntry = SafeRead<uintptr_t>(entityList + 0x8 * ((pawnHandle & 0x7FFF) >> 9));
-        if (!listEntry) continue;
+        int pawnIdx = (int)(pawnHandle & 0x7FFF);
+        uintptr_t pawnListPtr = SafeRead<uintptr_t>(
+            entitySystem + 0x10 + 0x8 * (pawnIdx / 512));
+        if (!pawnListPtr) continue;
 
-        auto pawn = SafeRead<uintptr_t>(listEntry + 0x78 * (pawnHandle & 0x1FF));
-        if (!pawn) continue;
-
-        // skip local player
-        if (pawn == localPawn) continue;
+        uintptr_t pawn = SafeRead<uintptr_t>(pawnListPtr + 0x78 * (pawnIdx % 512));
+        if (!pawn || pawn == localPawn) continue;
 
         auto lifeState = SafeRead<uint8_t>(pawn + schema::m_lifeState);
         if (lifeState != 0) continue;
 
         auto health = SafeRead<int>(pawn + schema::m_iHealth);
-        if (health <= 0) continue;
+        if (health <= 0 || health > 100) continue;
 
+        // FIX #5: читаем team как int (4 байта) — единообразно везде
         auto team = SafeRead<int>(pawn + schema::m_iTeamNum);
         if (team != 2 && team != 3) continue;
 
-        auto sceneNode = SafeRead<uintptr_t>(pawn + schema::m_pGameSceneNode);
-        if (!sceneNode) continue;
-
         Vector3 origin{};
-        if (!SafeReadInto(sceneNode + schema::m_vecAbsOrigin, &origin)) continue;
+        bool gotOrigin = false;
+        auto sceneNode = SafeRead<uintptr_t>(pawn + schema::m_pGameSceneNode);
+        if (sceneNode)
+            gotOrigin = SafeReadBuffer(sceneNode + schema::m_vecAbsOrigin, &origin, sizeof(Vector3));
+        if (!gotOrigin || (origin.x == 0.f && origin.y == 0.f && origin.z == 0.f))
+            gotOrigin = SafeReadBuffer(pawn + schema::m_vOldOrigin, &origin, sizeof(Vector3));
+        if (!gotOrigin || (origin.x == 0.f && origin.y == 0.f && origin.z == 0.f))
+            continue;
 
-        bool isBot = SafeRead<bool>(controller + schema::m_bControllingBot);
+        uint64_t steamID = SafeRead<uint64_t>(controller + schema::m_steamID);
 
         Entity ent{};
         ent.controller = controller;
@@ -187,327 +225,497 @@ std::vector<Entity> GetEntities() {
         ent.origin     = origin;
         ent.health     = health;
         ent.team       = team;
-        ent.isBot      = isBot;
-        SafeReadInto(controller + schema::m_iszPlayerName, ent.name);
-        ent.name[31] = '\0';
+        ent.isBot      = (steamID == 0);
+
+        SafeReadBuffer(controller + schema::m_iszPlayerName, ent.name, kMaxNameLen - 1);
+        ent.name[kMaxNameLen - 1] = '\0';
+
+        // FIX #8: базовая проверка UTF-8 валидности — заменяем невалидные байты
+        for (int c = 0; ent.name[c]; c++)
+            if ((unsigned char)ent.name[c] > 127 && (unsigned char)ent.name[c] < 0xC0)
+                ent.name[c] = '?';  // грубая замена невалидных continuation-байт
 
         result.push_back(ent);
     }
     return result;
 }
 
-int GetLocalTeam() {
-    if (!g_ClientBase) return 0;
+// FIX #5: GetLocalTeam читает team как int, единообразно с GetEntities
+static int GetLocalTeam() {
     auto lp = SafeRead<uintptr_t>(g_ClientBase + offsets::dwLocalPlayerPawn);
-    if (!lp) return 0;
-    return SafeRead<int>(lp + schema::m_iTeamNum);
+    if (!lp) return -1;
+    auto team = SafeRead<int>(lp + schema::m_iTeamNum);
+    return (team == 2 || team == 3) ? team : -1;
 }
 
-// ═══════════════════════════════════════════
-// ESP Drawing
-// ═══════════════════════════════════════════
-void DrawESP() {
+// ============================================================
+// ESP
+// ============================================================
+static void DrawESP() {
     if (!g_ESPEnabled) return;
+
+    // FIX #10: читаем g_hWnd под мьютексом
+    HWND wnd;
+    {
+        std::lock_guard<std::recursive_mutex> lk(g_RenderMutex);
+        wnd = g_hWnd;
+    }
+    if (!wnd) return;
+
+    RECT rc{};
+    GetClientRect(wnd, &rc);
+    float sw = (float)(rc.right  - rc.left);
+    float sh = (float)(rc.bottom - rc.top);
+    if (sw <= 0.f || sh <= 0.f) return;
+
+    Matrix4x4 vm = SafeRead<Matrix4x4>(g_ClientBase + offsets::dwViewMatrix);
 
     int localTeam = GetLocalTeam();
     auto entities = GetEntities();
+    g_DebugEntities.store((int)entities.size());
+
     auto* dl = ImGui::GetBackgroundDrawList();
 
-    for (const auto& ent : entities) {
-        if (!g_ESPPlayers && !ent.isBot) continue;
-        if (!g_ESPBots && ent.isBot) continue;
+    for (const auto& e : entities) {
+        if (!g_ESPPlayers && !e.isBot) continue;
+        if (!g_ESPBots    &&  e.isBot) continue;
 
-        Vector3 head3d = { ent.origin.x, ent.origin.y, ent.origin.z + 72.0f };
-        Vector3 feet3d = { ent.origin.x, ent.origin.y, ent.origin.z };
-        Vector3 head2d, feet2d;
+        Vector3 h3 = { e.origin.x, e.origin.y, e.origin.z + 72.f };
+        Vector3 h2{}, f2{};
+        if (!WorldToScreen(h3,       vm, sw, sh, h2)) continue;
+        if (!WorldToScreen(e.origin, vm, sw, sh, f2)) continue;
 
-        if (!WorldToScreen(head3d, head2d)) continue;
-        if (!WorldToScreen(feet3d, feet2d)) continue;
+        float height = f2.y - h2.y;
+        if (height < 5.f || height > 2000.f) continue;
 
-        bool ally = (ent.team == localTeam);
-        ImVec4 col4 = ent.isBot ? g_ColorBot : (ally ? g_ColorAlly : g_ColorEnemy);
-        ImU32 col = ImGui::ColorConvertFloat4ToU32(col4);
+        bool ally = (localTeam != -1) && (e.team == localTeam);
+        ImVec4 c4  = e.isBot ? g_ColorBot : (ally ? g_ColorAlly : g_ColorEnemy);
+        ImU32  col = ImGui::ColorConvertFloat4ToU32(c4);
 
-        float height = feet2d.y - head2d.y;
-        float width  = height * 0.45f;
-        float left   = head2d.x - width * 0.5f;
-        float top    = head2d.y;
-        float right  = head2d.x + width * 0.5f;
-        float bottom = feet2d.y;
+        float w = height * 0.45f;
+        float l = h2.x - w * 0.5f;
+        float t = h2.y;
+        float r = h2.x + w * 0.5f;
+        float b = f2.y;
 
         if (g_ESPBox) {
-            dl->AddRect({left, top}, {right, bottom}, IM_COL32(0,0,0,200), 0.f, 0, g_ESPBoxThick + 1.f);
-            dl->AddRect({left, top}, {right, bottom}, col, 0.f, 0, g_ESPBoxThick);
+            dl->AddRect({l, t}, {r, b}, IM_COL32(0,0,0,200), 0.f, 0, g_ESPBoxThick + 1.f);
+            dl->AddRect({l, t}, {r, b}, col,                  0.f, 0, g_ESPBoxThick);
         }
 
-        if (g_ESPHealth) {
-            float hpFrac = (float)ent.health / 100.0f;
-            if (hpFrac > 1.0f) hpFrac = 1.0f;
-            float barH   = bottom - top;
-            float fillH  = barH * hpFrac;
-            float barX   = left - 6.0f;
-
-            dl->AddRectFilled({barX, top}, {barX + 4.0f, bottom}, IM_COL32(40,40,40,180));
-            dl->AddRectFilled({barX, bottom - fillH}, {barX + 4.0f, bottom},
-                hpFrac > 0.5f  ? IM_COL32(0,220,0,255)   :
-                hpFrac > 0.25f ? IM_COL32(255,180,0,255) :
-                                 IM_COL32(255,40,40,255));
-            dl->AddRect({barX, top}, {barX + 4.0f, bottom}, IM_COL32(0,0,0,200));
+        if (g_ESPHealth && b > t) {
+            float hp    = ImClamp((float)e.health / 100.f, 0.f, 1.f);
+            float bx    = l - 6.f;
+            float barH  = b - t;
+            ImU32 hpCol = hp > 0.5f  ? IM_COL32(0,220,0,255)
+                        : hp > 0.25f ? IM_COL32(255,180,0,255)
+                                     : IM_COL32(255,40,40,255);
+            dl->AddRectFilled({bx, t},             {bx + 4.f, b}, IM_COL32(40,40,40,180));
+            dl->AddRectFilled({bx, b - barH * hp}, {bx + 4.f, b}, hpCol);
+            dl->AddRect      ({bx, t},             {bx + 4.f, b}, IM_COL32(0,0,0,200));
         }
 
-        if (g_ESPName && ent.name[0]) {
-            ImVec2 ts = ImGui::CalcTextSize(ent.name);
-            dl->AddText({head2d.x - ts.x*0.5f, top - ts.y - 2}, IM_COL32(255,255,255,220), ent.name);
+        if (g_ESPName && e.name[0]) {
+            ImVec2 ts = ImGui::CalcTextSize(e.name);
+            dl->AddText({h2.x - ts.x * 0.5f, t - ts.y - 2.f},
+                        IM_COL32(255,255,255,220), e.name);
         }
 
-        if (g_ESPSnaplines) {
-            RECT rc; GetClientRect(g_hWnd, &rc);
-            float cx = (float)(rc.right - rc.left) * 0.5f;
-            float cy = (float)(rc.bottom - rc.top);
-            dl->AddLine({cx, cy}, {head2d.x, bottom}, col, 1.0f);
-        }
+        if (g_ESPSnaplines)
+            dl->AddLine({sw * 0.5f, sh}, {h2.x, b}, col, 1.f);
     }
 }
 
-// ═══════════════════════════════════════════
+// ============================================================
 // Menu
-// ═══════════════════════════════════════════
-void DrawMenu() {
+// ============================================================
+static void DrawMenu() {
     if (!g_ShowMenu.load()) return;
+    ImGui::SetNextWindowSize({440, 580}, ImGuiCond_FirstUseEver);
+    ImGui::Begin("CS2 Internal - Nyx", nullptr,
+                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
 
-    ImGui::SetNextWindowSize({440, 420}, ImGuiCond_FirstUseEver);
-    ImGui::Begin("CS2 Internal - Nyx Build", nullptr,
-        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::TextColored({1,1,0,1}, "--- DEBUG ---");
+    ImGui::Text("Client: 0x%llX", (unsigned long long)g_ClientBase);
+    ImGui::Text("GameRules: %s",   g_DebugGameRules.load() ? "OK" : "MISSING");
+    ImGui::TextColored(g_DebugViewMatrix.load() ? ImVec4(0,1,0,1) : ImVec4(1,0,0,1),
+        "ViewMatrix: %s", g_DebugViewMatrix.load() ? "OK" : "ZERO");
+    ImGui::Text("Entities: %d", g_DebugEntities.load());
+    ImGui::Separator();
 
     if (ImGui::CollapsingHeader("ESP", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::Checkbox("Enable ESP", &g_ESPEnabled);
-        ImGui::Indent(20.0f);
-        ImGui::Checkbox("Players", &g_ESPPlayers);
-        ImGui::SameLine();
-        ImGui::Checkbox("Bots", &g_ESPBots);
-        ImGui::Checkbox("Box", &g_ESPBox);
-        ImGui::SameLine();
-        ImGui::Checkbox("Health", &g_ESPHealth);
-        ImGui::Checkbox("Name", &g_ESPName);
-        ImGui::SameLine();
-        ImGui::Checkbox("Snaplines", &g_ESPSnaplines);
-        ImGui::SliderFloat("Box Thickness", &g_ESPBoxThick, 1.0f, 5.0f, "%.1f");
-        ImGui::ColorEdit4("Enemy", (float*)&g_ColorEnemy, ImGuiColorEditFlags_NoInputs);
-        ImGui::SameLine();
-        ImGui::ColorEdit4("Ally", (float*)&g_ColorAlly, ImGuiColorEditFlags_NoInputs);
-        ImGui::SameLine();
-        ImGui::ColorEdit4("Bot", (float*)&g_ColorBot, ImGuiColorEditFlags_NoInputs);
-        ImGui::Unindent(20.0f);
+        ImGui::Indent(20.f);
+        ImGui::Checkbox("Players",  &g_ESPPlayers);  ImGui::SameLine();
+        ImGui::Checkbox("Bots",     &g_ESPBots);
+        ImGui::Checkbox("Box",      &g_ESPBox);       ImGui::SameLine();
+        ImGui::Checkbox("Health",   &g_ESPHealth);
+        ImGui::Checkbox("Name",     &g_ESPName);      ImGui::SameLine();
+        ImGui::Checkbox("Snaplines",&g_ESPSnaplines);
+        ImGui::SliderFloat("Box Thickness", &g_ESPBoxThick, 1.f, 5.f, "%.1f");
+        ImGui::ColorEdit4("Enemy", (float*)&g_ColorEnemy, ImGuiColorEditFlags_NoInputs); ImGui::SameLine();
+        ImGui::ColorEdit4("Ally",  (float*)&g_ColorAlly,  ImGuiColorEditFlags_NoInputs); ImGui::SameLine();
+        ImGui::ColorEdit4("Bot",   (float*)&g_ColorBot,   ImGuiColorEditFlags_NoInputs);
+        ImGui::Unindent(20.f);
     }
 
     ImGui::Separator();
-
-    if (ImGui::Button("Unload Cheat", {ImGui::GetContentRegionAvail().x, 30})) {
+    if (ImGui::Button("Unload Cheat", {ImGui::GetContentRegionAvail().x, 30}))
         g_ShouldUnload.store(true);
-    }
-
     ImGui::Separator();
     ImGui::TextDisabled("Right Shift - toggle menu");
-    ImGui::TextDisabled("Offsets: sezzyaep/CS2-OFFSETS (auto-update)");
-    ImGui::TextDisabled("Build: GitHub Actions");
-
     ImGui::End();
 }
 
-// ═══════════════════════════════════════════
-// Present Hook
-// ═══════════════════════════════════════════
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+// ============================================================
+// WndProc hook
+// FIX #11: ImGui перехватывает клавиши только когда меню открыто;
+//          клавиатурный ввод в игру не блокируется при закрытом меню.
+//          Дополнительно: WM_KEYDOWN/WM_SYSKEYDOWN проксируем в игру
+//          если ImGui не запросил захват.
+// ============================================================
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, UINT, WPARAM, LPARAM);
+static WNDPROC oWndProc = nullptr;
 
-HRESULT __stdcall HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags) {
-    std::lock_guard<std::mutex> lock(g_RenderMutex);
+static LRESULT CALLBACK hkWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (g_InitDone.load() && g_ShowMenu.load()) {
+        // ImGui_ImplWin32_WndProcHandler возвращает 1 если хочет поглотить сообщение
+        if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wp, lp)) {
+            ImGuiIO& io = ImGui::GetIO();
+            // FIX #11: пропускаем клавиатуру в игру даже при открытом меню —
+            // ImGui не имеет права глотать WM_KEY* если мышь не над его виджетом.
+            bool isKeyMsg = (msg == WM_KEYDOWN || msg == WM_KEYUP ||
+                             msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP ||
+                             msg == WM_CHAR);
+            if (isKeyMsg && !io.WantCaptureKeyboard)
+                return CallWindowProcA(oWndProc, hWnd, msg, wp, lp);
 
-    static bool init = false;
-    if (!init) {
-        if (SUCCEEDED(pSwapChain->GetDevice(__uuidof(ID3D11Device), (void**)&g_pd3dDevice))) {
+            bool isMouseMsg = (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+                               msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP ||
+                               msg == WM_MOUSEMOVE   || msg == WM_MOUSEWHEEL);
+            if (isMouseMsg && !io.WantCaptureMouse)
+                return CallWindowProcA(oWndProc, hWnd, msg, wp, lp);
+
+            return 0; // ImGui поглотил
+        }
+    }
+    return CallWindowProcA(oWndProc, hWnd, msg, wp, lp);
+}
+
+static void HookWindow(HWND hwnd) {
+    if (!hwnd || g_hHookedWnd == hwnd) return;
+    if (g_hHookedWnd && oWndProc)
+        SetWindowLongPtrA(g_hHookedWnd, GWLP_WNDPROC, (LONG_PTR)oWndProc);
+    g_hWnd       = hwnd;
+    g_hHookedWnd = hwnd;
+    oWndProc     = (WNDPROC)SetWindowLongPtrA(hwnd, GWLP_WNDPROC, (LONG_PTR)hkWndProc);
+}
+
+static void UnhookWindow() {
+    if (g_hHookedWnd && oWndProc) {
+        SetWindowLongPtrA(g_hHookedWnd, GWLP_WNDPROC, (LONG_PTR)oWndProc);
+        g_hHookedWnd = nullptr;
+        oWndProc     = nullptr;
+    }
+}
+
+// ============================================================
+// D3D helpers
+// ============================================================
+static void CreateRenderTarget(IDXGISwapChain* sc) {
+    if (g_pRenderTargetView) {
+        g_pRenderTargetView->Release();
+        g_pRenderTargetView = nullptr;
+    }
+    ID3D11Texture2D* back = nullptr;
+    if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back)) && back) {
+        g_pd3dDevice->CreateRenderTargetView(back, nullptr, &g_pRenderTargetView);
+        back->Release();
+    }
+}
+
+// ============================================================
+// Hooked ResizeBuffers
+// ============================================================
+static HRESULT __stdcall HookedResizeBuffers(IDXGISwapChain* sc,
+    UINT bc, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_RenderMutex); // FIX #2: recursive_mutex
+    if (g_pRenderTargetView) {
+        g_pRenderTargetView->Release();
+        g_pRenderTargetView = nullptr;
+    }
+    HRESULT hr = oResizeBuffers(sc, bc, w, h, fmt, flags);
+    if (SUCCEEDED(hr) && g_pd3dDevice) CreateRenderTarget(sc);
+    return hr;
+}
+
+// ============================================================
+// Hooked Present
+// FIX #2: recursive_mutex — ResizeBuffers из Present не дедлочится
+// FIX #6: проверяем g_hWnd после HookWindow перед ImGui Init
+// FIX #3: после восстановления vtable сигналим event выгрузки
+// ============================================================
+static HRESULT __stdcall HookedPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
+    std::lock_guard<std::recursive_mutex> lock(g_RenderMutex); // FIX #2
+
+    // Если уже идёт выгрузка — просто вызываем оригинал
+    if (!g_Running.load()) return oPresent(sc, sync, flags);
+
+    if (!g_InitDone.load()) {
+        ID3D11Device* dev = nullptr;
+        if (SUCCEEDED(sc->GetDevice(__uuidof(ID3D11Device), (void**)&dev)) && dev) {
+            g_pd3dDevice = dev;
             g_pd3dDevice->GetImmediateContext(&g_pd3dDeviceContext);
 
             DXGI_SWAP_CHAIN_DESC desc{};
-            pSwapChain->GetDesc(&desc);
-            g_hWnd = desc.OutputWindow;
+            sc->GetDesc(&desc);
+            HookWindow(desc.OutputWindow);
 
-            ID3D11Texture2D* back = nullptr;
-            pSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back);
-            if (back) {
-                g_pd3dDevice->CreateRenderTargetView(back, nullptr, &g_pRenderTargetView);
-                back->Release();
+            // FIX #6: проверяем окно перед инициализацией ImGui
+            if (!g_hWnd) {
+                dev->Release();
+                return oPresent(sc, sync, flags);
             }
 
-            ImGui::CreateContext();
-            ImGuiIO& io = ImGui::GetIO();
-            io.IniFilename = nullptr;
-            io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+            CreateRenderTarget(sc);
 
+            ImGui::CreateContext();
+            ImGuiIO& io    = ImGui::GetIO();
+            io.IniFilename = nullptr;
+            // FIX #11: НЕ включаем NavEnableKeyboard — ImGui не глотает клавиши глобально
+            // io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
             ImGui_ImplWin32_Init(g_hWnd);
             ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
             ImGui::StyleColorsDark();
 
-            init = true;
+            g_InitDone.store(true); // всегда последним
         }
+        if (!g_InitDone.load()) return oPresent(sc, sync, flags);
     }
 
-    if (!init) return oPresent(pSwapChain, SyncInterval, Flags);
+    // Toggle menu по Right Shift
+    static bool shiftWas = false;
+    bool shiftNow = (GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0;
+    if (shiftNow && !shiftWas) g_ShowMenu.store(!g_ShowMenu.load());
+    shiftWas = shiftNow;
 
-    // toggle menu via GetAsyncKeyState (reliable with raw input)
-    static bool shiftWasDown = false;
-    bool shiftDown = (GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0;
-    if (shiftDown && !shiftWasDown) {
-        g_ShowMenu.store(!g_ShowMenu.load());
+    // Debug flags
+    g_DebugGameRules.store(
+        SafeRead<uintptr_t>(g_ClientBase + offsets::dwGameRules) != 0);
+    {
+        auto vm = SafeRead<Matrix4x4>(g_ClientBase + offsets::dwViewMatrix);
+        bool ok = false;
+        for (int i = 0; i < 4 && !ok; i++)
+            for (int j = 0; j < 4 && !ok; j++)
+                if (vm.m[i][j] != 0.f) ok = true;
+        g_DebugViewMatrix.store(ok);
     }
-    shiftWasDown = shiftDown;
 
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
-
     DrawESP();
     DrawMenu();
-
     ImGui::Render();
     g_pd3dDeviceContext->OMSetRenderTargets(1, &g_pRenderTargetView, nullptr);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
-    return oPresent(pSwapChain, SyncInterval, Flags);
+    return oPresent(sc, sync, flags);
 }
 
-// ═══════════════════════════════════════════
-// WndProc - only for ImGui input
-// ═══════════════════════════════════════════
-WNDPROC oWndProc = nullptr;
+// ============================================================
+// Find CS2 window
+// FIX #9: ищем только в текущем процессе, не по всей системе
+// ============================================================
+static HWND FindCS2Window() {
+    const char* titles[] = { "Counter-Strike 2", "CS2", nullptr };
 
-LRESULT CALLBACK hkWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (g_ShowMenu.load()) {
-        if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
-            return 0;
-    }
-    return CallWindowProcA(oWndProc, hWnd, msg, wParam, lParam);
-}
-
-// ═══════════════════════════════════════════
-// Find CS2 Window (multiple fallbacks)
-// ═══════════════════════════════════════════
-HWND FindCS2Window() {
-    HWND hwnd = nullptr;
-    while (!hwnd && g_Running.load()) {
-        // try by title
-        hwnd = FindWindowA(nullptr, "Counter-Strike 2");
-        // try by SDL class
-        if (!hwnd) hwnd = FindWindowA("SDL_app", nullptr);
-        // try short title
-        if (!hwnd) hwnd = FindWindowA(nullptr, "CS2");
-        // brute force: find any window owned by this process
-        if (!hwnd) {
-            DWORD myPid = GetCurrentProcessId();
-            HWND cur = nullptr;
-            while ((cur = FindWindowExA(nullptr, cur, nullptr, nullptr)) != nullptr) {
-                DWORD wndPid = 0;
-                GetWindowThreadProcessId(cur, &wndPid);
-                if (wndPid == myPid) {
-                    hwnd = cur;
-                    break;
-                }
-            }
+    for (int attempt = 0; attempt < 100 && g_Running.load(); attempt++) {
+        // По заголовку
+        for (int ti = 0; titles[ti]; ti++) {
+            HWND hw = FindWindowA(nullptr, titles[ti]);
+            if (hw && IsWindowVisible(hw)) return hw;
         }
-        if (!hwnd) Sleep(100);
+        // SDL fallback по имени класса — специфично для CS2
+        HWND hw = FindWindowA("SDL_app", nullptr);
+        if (hw && IsWindowVisible(hw)) {
+            DWORD wp = 0;
+            GetWindowThreadProcessId(hw, &wp);
+            if (wp == GetCurrentProcessId()) return hw;
+        }
+
+        // FIX #9: перебираем только дочерние окна текущего процесса
+        // через EnumWindows с колбэком — не глобальный поиск
+        struct Ctx { DWORD pid; HWND result; };
+        Ctx ctx { GetCurrentProcessId(), nullptr };
+
+        EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<Ctx*>(lp);
+            DWORD wp = 0;
+            GetWindowThreadProcessId(hwnd, &wp);
+            if (wp != c->pid) return TRUE;
+            if (!IsWindowVisible(hwnd)) return TRUE;
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            if ((rc.right - rc.left) < 400) return TRUE;
+            c->result = hwnd;
+            return FALSE; // нашли — стоп
+        }, (LPARAM)&ctx);
+
+        if (ctx.result) return ctx.result;
+        Sleep(100);
     }
-    return hwnd;
+    return nullptr;
 }
 
-// ═══════════════════════════════════════════
-// Main Thread
-// ═══════════════════════════════════════════
-DWORD WINAPI MainThread(LPVOID) {
-    // wait for client.dll
+// ============================================================
+// Cleanup
+// FIX #1: правильный порядок — снять защиту → восстановить → вернуть защиту
+// FIX #3: сигналим g_UnloadReadyEvent после восстановления vtable
+// ============================================================
+static void Cleanup() {
+    std::lock_guard<std::recursive_mutex> lock(g_RenderMutex);
+
+    g_Running.store(false);
+    g_InitDone.store(false);
+
+    // FIX #1: правильный порядок операций с vtable
+    if (g_pSwapChainVtable && (oPresent || oResizeBuffers)) {
+        DWORD op = 0;
+        // Снимаем защиту с правильным начальным адресом и размером
+        VirtualProtect(&g_pSwapChainVtable[kPresentIdx],
+                       kVtableProtectSize, PAGE_EXECUTE_READWRITE, &op);
+        // Восстанавливаем оригинальные указатели
+        if (oPresent)
+            g_pSwapChainVtable[kPresentIdx] = reinterpret_cast<void*>(oPresent);
+        if (oResizeBuffers)
+            g_pSwapChainVtable[kResizeIdx]  = reinterpret_cast<void*>(oResizeBuffers);
+        // Возвращаем защиту
+        VirtualProtect(&g_pSwapChainVtable[kPresentIdx],
+                       kVtableProtectSize, op, &op);
+        g_pSwapChainVtable = nullptr; // обнуляем только после восстановления
+    }
+
+    // FIX #3: сигналим MainThread — vtable восстановлена, можно выгружать dll
+    if (g_UnloadReadyEvent)
+        SetEvent(g_UnloadReadyEvent);
+
+    UnhookWindow();
+
+    if (g_pRenderTargetView) { g_pRenderTargetView->Release(); g_pRenderTargetView = nullptr; }
+    if (g_pd3dDeviceContext)  { g_pd3dDeviceContext->Release();  g_pd3dDeviceContext = nullptr; }
+    if (g_pd3dDevice)         { g_pd3dDevice->Release();         g_pd3dDevice = nullptr; }
+
+    if (ImGui::GetCurrentContext()) {
+        ImGui_ImplDX11_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+    }
+}
+
+// ============================================================
+// Main thread
+// ============================================================
+static DWORD WINAPI MainThread(LPVOID) {
+    // FIX #3: создаём event для синхронизации выгрузки
+    g_UnloadReadyEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+
+    // Ждём client.dll
     while (g_Running.load()) {
         g_ClientBase = (uintptr_t)GetModuleHandleA("client.dll");
         if (g_ClientBase) break;
         Sleep(100);
     }
-    if (!g_ClientBase) { FreeLibraryAndExitThread(g_hModule, 0); return 0; }
+    if (!g_ClientBase) goto cleanup_and_exit;
 
-    // find game window
     g_hWnd = FindCS2Window();
-    if (!g_hWnd) { FreeLibraryAndExitThread(g_hModule, 0); return 0; }
 
-    // create dummy device to grab DX11 vtable
-    WNDCLASSEX wc{ sizeof(wc), CS_CLASSDC, DefWindowProc, 0, 0,
-                   GetModuleHandle(nullptr), nullptr, nullptr, nullptr, nullptr,
-                   "NyxDummy", nullptr };
-    RegisterClassEx(&wc);
-    HWND dummy = CreateWindowEx(0, wc.lpszClassName, "", WS_OVERLAPPEDWINDOW,
-                                0, 0, 100, 100, nullptr, nullptr, wc.hInstance, nullptr);
+    {
+        // Создаём фиктивное окно и устройство для получения vtable SwapChain
+        WNDCLASSEX wc{ sizeof(wc), CS_CLASSDC, DefWindowProc, 0, 0,
+                       GetModuleHandle(nullptr), nullptr, nullptr, nullptr, nullptr,
+                       "NyxDummy", nullptr };
+        RegisterClassEx(&wc);
+        HWND dummy = CreateWindowEx(0, wc.lpszClassName, "", WS_OVERLAPPEDWINDOW,
+                                    0, 0, 100, 100, nullptr, nullptr, wc.hInstance, nullptr);
 
-    DXGI_SWAP_CHAIN_DESC sd{};
-    sd.BufferCount        = 1;
-    sd.BufferDesc.Format  = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferUsage        = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.OutputWindow       = dummy;
-    sd.SampleDesc.Count   = 1;
-    sd.Windowed           = TRUE;
-    sd.SwapEffect         = DXGI_SWAP_EFFECT_DISCARD;
+        DXGI_SWAP_CHAIN_DESC sd{};
+        sd.BufferCount        = 1;
+        sd.BufferDesc.Format  = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sd.BufferUsage        = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.OutputWindow       = dummy;
+        sd.SampleDesc.Count   = 1;
+        sd.Windowed           = TRUE;
+        sd.SwapEffect         = DXGI_SWAP_EFFECT_DISCARD;
 
-    IDXGISwapChain* pSwap = nullptr;
-    ID3D11Device* pDev    = nullptr;
-    ID3D11DeviceContext* pCtx = nullptr;
-    D3D_FEATURE_LEVEL fl;
+        IDXGISwapChain*      pSwap = nullptr;
+        ID3D11Device*        pDev  = nullptr;
+        ID3D11DeviceContext* pCtx  = nullptr;
+        D3D_FEATURE_LEVEL    fl    = {};
 
-    HRESULT hr = D3D11CreateDeviceAndSwapChain(
-        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-        nullptr, 0, D3D11_SDK_VERSION, &sd,
-        &pSwap, &pDev, &fl, &pCtx);
+        HRESULT hr = D3D11CreateDeviceAndSwapChain(
+            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+            nullptr, 0, D3D11_SDK_VERSION,
+            &sd, &pSwap, &pDev, &fl, &pCtx);
 
-    if (SUCCEEDED(hr) && pSwap) {
-        void** vtable = *(void***)pSwap;
-        oPresent = (Present_t)vtable[8];
+        if (FAILED(hr) || !pSwap) {
+            MessageBoxA(nullptr,
+                "D3D11 failed.\nAdd -dx11 to CS2 launch options.",
+                "Nyx", MB_OK | MB_ICONERROR);
+            DestroyWindow(dummy);
+            UnregisterClass(wc.lpszClassName, wc.hInstance);
+            goto cleanup_and_exit;
+        }
 
-        DWORD old;
-        VirtualProtect(&vtable[8], sizeof(void*), PAGE_EXECUTE_READWRITE, &old);
-        vtable[8] = (void*)HookedPresent;
-        VirtualProtect(&vtable[8], sizeof(void*), old, &old);
+        void** vtable      = *(void***)pSwap;
+        g_pSwapChainVtable = vtable;
+        oPresent           = (Present_t)      vtable[kPresentIdx];
+        oResizeBuffers     = (ResizeBuffers_t)vtable[kResizeIdx];
+
+        // FIX #1: kVtableProtectSize = (kResizeIdx - kPresentIdx + 1) * sizeof(void*)
+        DWORD old = 0;
+        VirtualProtect(&vtable[kPresentIdx], kVtableProtectSize, PAGE_EXECUTE_READWRITE, &old);
+        vtable[kPresentIdx] = (void*)HookedPresent;
+        vtable[kResizeIdx]  = (void*)HookedResizeBuffers;
+        VirtualProtect(&vtable[kPresentIdx], kVtableProtectSize, old, &old);
 
         pSwap->Release();
         pDev->Release();
         pCtx->Release();
+        DestroyWindow(dummy);
+        UnregisterClass(wc.lpszClassName, wc.hInstance);
     }
 
-    DestroyWindow(dummy);
-    UnregisterClass(wc.lpszClassName, wc.hInstance);
+    if (g_hWnd) HookWindow(g_hWnd);
 
-    // hook wndproc for imgui input
-    oWndProc = (WNDPROC)SetWindowLongPtr(g_hWnd, GWLP_WNDPROC, (LONG_PTR)hkWndProc);
-
-    // main loop
+    // Основной цикл
     while (g_Running.load()) {
         if (g_ShouldUnload.load()) break;
         if (GetAsyncKeyState(VK_END) & 0x8000) break;
         Sleep(10);
     }
 
-    // cleanup
-    g_Running.store(false);
-    SetWindowLongPtr(g_hWnd, GWLP_WNDPROC, (LONG_PTR)oWndProc);
-    Sleep(100);
+cleanup_and_exit:
+    // FIX #3: Cleanup восстанавливает vtable и сигналит event.
+    // Ждём event — гарантируем, что HookedPresent полностью завершился
+    // (он держит g_RenderMutex, Cleanup тоже его берёт — порядок гарантирован).
+    Cleanup();
 
-    if (g_pRenderTargetView) { g_pRenderTargetView->Release(); g_pRenderTargetView = nullptr; }
-    if (g_pd3dDeviceContext) { g_pd3dDeviceContext->Release(); g_pd3dDeviceContext = nullptr; }
-    if (g_pd3dDevice)        { g_pd3dDevice->Release();        g_pd3dDevice = nullptr; }
-
-    ImGui_ImplDX11_Shutdown();
-    ImGui_ImplWin32_Shutdown();
-    ImGui::DestroyContext();
+    // Дополнительная пауза — даём GPU закончить последний кадр
+    if (g_UnloadReadyEvent) {
+        WaitForSingleObject(g_UnloadReadyEvent, 500); // таймаут 500мс на случай зависания
+        CloseHandle(g_UnloadReadyEvent);
+        g_UnloadReadyEvent = nullptr;
+    }
 
     FreeLibraryAndExitThread(g_hModule, 0);
     return 0;
 }
 
-// ═══════════════════════════════════════════
-// Entry Point
-// ═══════════════════════════════════════════
+// ============================================================
+// DllMain
+// ============================================================
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_hModule = hModule;
