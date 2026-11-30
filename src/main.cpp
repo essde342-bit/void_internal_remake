@@ -6,6 +6,7 @@
 #include <mutex>
 #include <atomic>
 #include <cstring>
+#include <algorithm>
 
 #include "imgui.h"
 #include "imgui_impl_win32.h"
@@ -304,7 +305,7 @@ static void DrawESP() {
         }
 
         if (g_ESPHealth && b > t) {
-            float hp    = ImClamp((float)e.health / 100.f, 0.f, 1.f);
+            float hp    = std::clamp((float)e.health / 100.f, 0.f, 1.f);
             float bx    = l - 6.f;
             float barH  = b - t;
             ImU32 hpCol = hp > 0.5f  ? IM_COL32(0,220,0,255)
@@ -374,7 +375,7 @@ static void DrawMenu() {
 //          Дополнительно: WM_KEYDOWN/WM_SYSKEYDOWN проксируем в игру
 //          если ImGui не запросил захват.
 // ============================================================
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, UINT, WPARAM, LPARAM);
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 static WNDPROC oWndProc = nullptr;
 
 static LRESULT CALLBACK hkWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
