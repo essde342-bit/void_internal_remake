@@ -24,12 +24,12 @@ jobs:
         $c = $j.'client.dll'
 
         $src = Get-Content "src/main.cpp" -Raw
-        $src = $src -replace 'dwEntityList\s+=\s+[0-9]+', "dwEntityList            = $($c.dwEntityList)"
-        $src = $src -replace 'dwLocalPlayerPawn\s+=\s+[0-9]+', "dwLocalPlayerPawn       = $($c.dwLocalPlayerPawn)"
-        $src = $src -replace 'dwLocalPlayerController\s+=\s+[0-9]+', "dwLocalPlayerController = $($c.dwLocalPlayerController)"
-        $src = $src -replace 'dwViewMatrix\s+=\s+[0-9]+', "dwViewMatrix            = $($c.dwViewMatrix)"
-        $src = $src -replace 'dwGameRules\s+=\s+[0-9]+', "dwGameRules             = $($c.dwGameRules)"
-        $src = $src -replace 'dwPlantedC4\s+=\s+[0-9]+', "dwPlantedC4             = $($c.dwPlantedC4)"
+        $src = $src -replace 'dwEntityList\s+=\s+(?:0x[0-9A-Fa-f]+|[0-9]+)', "dwEntityList            = $($c.dwEntityList)"
+        $src = $src -replace 'dwLocalPlayerPawn\s+=\s+(?:0x[0-9A-Fa-f]+|[0-9]+)', "dwLocalPlayerPawn       = $($c.dwLocalPlayerPawn)"
+        $src = $src -replace 'dwLocalPlayerController\s+=\s+(?:0x[0-9A-Fa-f]+|[0-9]+)', "dwLocalPlayerController = $($c.dwLocalPlayerController)"
+        $src = $src -replace 'dwViewMatrix\s+=\s+(?:0x[0-9A-Fa-f]+|[0-9]+)', "dwViewMatrix            = $($c.dwViewMatrix)"
+        $src = $src -replace 'dwGameRules\s+=\s+(?:0x[0-9A-Fa-f]+|[0-9]+)', "dwGameRules             = $($c.dwGameRules)"
+        $src = $src -replace 'dwPlantedC4\s+=\s+(?:0x[0-9A-Fa-f]+|[0-9]+)', "dwPlantedC4             = $($c.dwPlantedC4)"
         Set-Content "src/main.cpp" -Value $src
         Write-Host "Offsets patched: EntityList=$($c.dwEntityList) LocalPawn=$($c.dwLocalPlayerPawn) ViewMatrix=$($c.dwViewMatrix)"
 
