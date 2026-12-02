@@ -17,38 +17,36 @@
 #pragma comment(lib, "d3d11.lib")
 
 // ============================================================
-// OFFSETS
+// OFFSETS — sezzyaep dump 2026-11-23, build 14197
 // ============================================================
 namespace offsets {
-    constexpr uintptr_t dwEntityList            = 40977840;
-    constexpr uintptr_t dwLocalPlayerPawn       = 39185080;
-    constexpr uintptr_t dwLocalPlayerController = 39019264;
-    constexpr uintptr_t dwViewMatrix            = 39207888;
-    constexpr uintptr_t dwGameRules             = 29050440;
-    constexpr uintptr_t dwPlantedC4             = 38555496;
+    constexpr uintptr_t dwEntityList            = 0x27145B0;
+    constexpr uintptr_t dwLocalPlayerPawn       = 0x2560748;
+    constexpr uintptr_t dwLocalPlayerController = 0x254E788;
+    constexpr uintptr_t dwViewMatrix            = 0x2576A50;
+    constexpr uintptr_t dwGameRules             = 0x1BAC588;
+    constexpr uintptr_t dwPlantedC4             = 0x24D7570;
 }
 
 namespace schema {
-    constexpr uintptr_t m_hPlayerPawn     = 0x7FC;
-    constexpr uintptr_t m_iHealth         = 0x344;
-    constexpr uintptr_t m_iTeamNum        = 0x3E3;
-    constexpr uintptr_t m_pGameSceneNode  = 0x338;
-    constexpr uintptr_t m_vecAbsOrigin    = 0xD0;
-    constexpr uintptr_t m_vOldOrigin      = 0x1324;
-    constexpr uintptr_t m_steamID         = 0x6C8;
-    constexpr uintptr_t m_iszPlayerName   = 0x648;
-    constexpr uintptr_t m_lifeState       = 0x354;
-    // Скелет — CGameSceneNode -> m_modelState -> bone array
-    constexpr uintptr_t m_modelState      = 0x160;
-    constexpr uintptr_t m_boneArray       = 0x80;  // внутри modelState
+    constexpr uintptr_t m_hPlayerPawn    = 0x7FC;
+    constexpr uintptr_t m_iHealth        = 0x344;
+    constexpr uintptr_t m_iTeamNum       = 0x3E3;
+    constexpr uintptr_t m_pGameSceneNode = 0x338;
+    constexpr uintptr_t m_vecAbsOrigin   = 0xD0;
+    constexpr uintptr_t m_vOldOrigin     = 0x1324;
+    constexpr uintptr_t m_steamID        = 0x6C8;
+    constexpr uintptr_t m_iszPlayerName  = 0x648;
+    constexpr uintptr_t m_lifeState      = 0x354;
+    constexpr uintptr_t m_modelState     = 0x160;
+    constexpr uintptr_t m_boneArray      = 0x80;
 }
 
-// Индексы костей CS2
 namespace bones {
     constexpr int HEAD       = 6;
     constexpr int NECK       = 5;
-    constexpr int SPINE2     = 4;   // грудь верх
-    constexpr int SPINE1     = 3;   // грудь низ
+    constexpr int SPINE2     = 4;
+    constexpr int SPINE1     = 3;
     constexpr int PELVIS     = 0;
     constexpr int L_SHOULDER = 8;
     constexpr int L_ELBOW    = 9;
@@ -67,47 +65,41 @@ namespace bones {
 // ============================================================
 // Константы
 // ============================================================
-constexpr int    kMaxPlayers       = 64;
-constexpr int    kMaxNameLen       = 128;
-constexpr UINT   kPresentIdx       = 8;
-constexpr UINT   kResizeIdx        = 13;
+constexpr int    kMaxPlayers        = 64;
+constexpr int    kMaxNameLen        = 128;
+constexpr UINT   kPresentIdx        = 8;
+constexpr UINT   kResizeIdx         = 13;
 constexpr SIZE_T kVtableProtectSize = (kResizeIdx - kPresentIdx + 1) * sizeof(void*);
-constexpr int    kMaxBones         = 206;  // CS2 максимум костей
+constexpr int    kMaxBones          = 206;
 
 // ============================================================
 // Config
 // ============================================================
 struct Config {
-    // ESP
-    bool  espEnabled   = true;
-    bool  espPlayers   = true;
-    bool  espBots      = true;
-    bool  espBox       = true;
-    bool  espHealth    = true;
-    bool  espName      = true;
-    bool  espSnaplines = false;
-    bool  espSkeleton  = true;
-    float espBoxThick  = 2.0f;
+    bool  espEnabled    = true;
+    bool  espPlayers    = true;
+    bool  espBots       = true;
+    bool  espBox        = true;
+    bool  espHealth     = true;
+    bool  espName       = true;
+    bool  espSnaplines  = false;
+    bool  espSkeleton   = true;
+    float espBoxThick   = 2.0f;
     float skeletonThick = 1.5f;
-    // Цвета — храним как float[4]
     float colEnemy[4]    = {1.f, 0.2f, 0.2f, 1.f};
     float colAlly[4]     = {0.2f, 1.f, 0.2f, 1.f};
     float colBot[4]      = {1.f, 0.8f, 0.f,  1.f};
     float colSkeleton[4] = {1.f, 1.f,  1.f,  0.9f};
 };
 
-// Простой INI-сериализатор — пишем key=value, читаем обратно
 static const char* kConfigPath = "nyx_config.ini";
 
 static void SaveConfig(const Config& cfg) {
     std::ofstream f(kConfigPath);
     if (!f.is_open()) return;
-
-    // Лямбда для записи float[4]
     auto writeColor = [&](const char* key, const float* c) {
         f << key << "=" << c[0] << "," << c[1] << "," << c[2] << "," << c[3] << "\n";
     };
-
     f << "espEnabled="    << cfg.espEnabled    << "\n";
     f << "espPlayers="    << cfg.espPlayers    << "\n";
     f << "espBots="       << cfg.espBots       << "\n";
@@ -128,7 +120,6 @@ static void SaveConfig(const Config& cfg) {
 static void LoadConfig(Config& cfg) {
     std::ifstream f(kConfigPath);
     if (!f.is_open()) return;
-
     std::string line;
     while (std::getline(f, line)) {
         if (line.empty() || line[0] == '#') continue;
@@ -136,30 +127,27 @@ static void LoadConfig(Config& cfg) {
         if (eq == std::string::npos) continue;
         std::string key = line.substr(0, eq);
         std::string val = line.substr(eq + 1);
-
-        // Парсим float[4] из "r,g,b,a"
         auto parseColor = [&](float* out) {
             float r=0,g=0,b=0,a=1;
-            sscanf_s(val.c_str(), "%f,%f,%f,%f", &r, &g, &b, &a);
+            sscanf_s(val.c_str(), "%f,%f,%f,%f", &r,&g,&b,&a);
             out[0]=r; out[1]=g; out[2]=b; out[3]=a;
         };
-        auto parseBool  = [&]() { return val == "1" || val == "true"; };
+        auto parseBool  = [&]() { return val=="1"||val=="true"; };
         auto parseFloat = [&]() { return (float)atof(val.c_str()); };
-
-        if      (key == "espEnabled")    cfg.espEnabled    = parseBool();
-        else if (key == "espPlayers")    cfg.espPlayers    = parseBool();
-        else if (key == "espBots")       cfg.espBots       = parseBool();
-        else if (key == "espBox")        cfg.espBox        = parseBool();
-        else if (key == "espHealth")     cfg.espHealth     = parseBool();
-        else if (key == "espName")       cfg.espName       = parseBool();
-        else if (key == "espSnaplines")  cfg.espSnaplines  = parseBool();
-        else if (key == "espSkeleton")   cfg.espSkeleton   = parseBool();
-        else if (key == "espBoxThick")   cfg.espBoxThick   = parseFloat();
-        else if (key == "skeletonThick") cfg.skeletonThick = parseFloat();
-        else if (key == "colEnemy")      parseColor(cfg.colEnemy);
-        else if (key == "colAlly")       parseColor(cfg.colAlly);
-        else if (key == "colBot")        parseColor(cfg.colBot);
-        else if (key == "colSkeleton")   parseColor(cfg.colSkeleton);
+        if      (key=="espEnabled")    cfg.espEnabled    = parseBool();
+        else if (key=="espPlayers")    cfg.espPlayers    = parseBool();
+        else if (key=="espBots")       cfg.espBots       = parseBool();
+        else if (key=="espBox")        cfg.espBox        = parseBool();
+        else if (key=="espHealth")     cfg.espHealth     = parseBool();
+        else if (key=="espName")       cfg.espName       = parseBool();
+        else if (key=="espSnaplines")  cfg.espSnaplines  = parseBool();
+        else if (key=="espSkeleton")   cfg.espSkeleton   = parseBool();
+        else if (key=="espBoxThick")   cfg.espBoxThick   = parseFloat();
+        else if (key=="skeletonThick") cfg.skeletonThick = parseFloat();
+        else if (key=="colEnemy")      parseColor(cfg.colEnemy);
+        else if (key=="colAlly")       parseColor(cfg.colAlly);
+        else if (key=="colBot")        parseColor(cfg.colBot);
+        else if (key=="colSkeleton")   parseColor(cfg.colSkeleton);
     }
     f.close();
 }
@@ -171,17 +159,17 @@ HMODULE g_hModule            = nullptr;
 HWND    g_hWnd               = nullptr;
 HWND    g_hHookedWnd         = nullptr;
 
-ID3D11Device*           g_pd3dDevice       = nullptr;
-ID3D11DeviceContext*    g_pd3dDeviceContext = nullptr;
-ID3D11RenderTargetView* g_pRenderTargetView = nullptr;
-void**                  g_pSwapChainVtable  = nullptr;
+ID3D11Device*           g_pd3dDevice        = nullptr;
+ID3D11DeviceContext*    g_pd3dDeviceContext  = nullptr;
+ID3D11RenderTargetView* g_pRenderTargetView  = nullptr;
+void**                  g_pSwapChainVtable   = nullptr;
 
 std::atomic<bool> g_ShowMenu    { true  };
 std::atomic<bool> g_Running     { true  };
 std::atomic<bool> g_ShouldUnload{ false };
 std::atomic<bool> g_InitDone    { false };
 
-Config g_Config;  // единый конфиг
+Config g_Config;
 
 uintptr_t g_ClientBase = 0;
 std::recursive_mutex g_RenderMutex;
@@ -197,7 +185,7 @@ Present_t       oPresent       = nullptr;
 ResizeBuffers_t oResizeBuffers = nullptr;
 
 // ============================================================
-// SafeRead — SEH в extern "C"
+// SafeRead
 // ============================================================
 extern "C" {
 static bool __SafeReadRaw(uintptr_t addr, void* out, size_t size) {
@@ -216,6 +204,7 @@ static T SafeRead(uintptr_t addr) {
     __SafeReadRaw(addr, &val, sizeof(T));
     return val;
 }
+
 static bool SafeReadBuffer(uintptr_t addr, void* out, size_t size) {
     if (!addr || !out || !size) return false;
     return __SafeReadRaw(addr, out, size);
@@ -226,8 +215,6 @@ static bool SafeReadBuffer(uintptr_t addr, void* out, size_t size) {
 // ============================================================
 struct Vector3   { float x, y, z; };
 struct Matrix4x4 { float m[4][4]; };
-
-// Кость в памяти CS2 — матрица 3x4 (позиция в последнем столбце)
 struct BoneMatrix {
     float m[3][4];
     Vector3 origin() const { return { m[0][3], m[1][3], m[2][3] }; }
@@ -260,7 +247,7 @@ struct Entity {
     int       health, team;
     bool      isBot;
     char      name[kMaxNameLen];
-    uintptr_t boneArrayPtr;  // указатель на массив BoneMatrix
+    uintptr_t boneArrayPtr;
 };
 
 static std::vector<Entity> GetEntities() {
@@ -288,6 +275,7 @@ static std::vector<Entity> GetEntities() {
         uintptr_t pawn = SafeRead<uintptr_t>(pawnListPtr + 0x78*(pawnIdx%512));
         if (!pawn || pawn == localPawn) continue;
 
+        // lifeState: 0 = живой
         if (SafeRead<uint8_t>(pawn + schema::m_lifeState) != 0) continue;
 
         auto health = SafeRead<int>(pawn + schema::m_iHealth);
@@ -308,8 +296,7 @@ static std::vector<Entity> GetEntities() {
         if (!gotOrigin || (origin.x==0.f && origin.y==0.f && origin.z==0.f))
             continue;
 
-        // Получаем указатель на массив костей
-        // pawn -> m_pGameSceneNode -> m_modelState (+0x160) -> boneArray (+0x80)
+        // Кости
         uintptr_t bonePtr = 0;
         if (sceneNode) {
             uintptr_t modelState = SafeRead<uintptr_t>(sceneNode + schema::m_modelState);
@@ -320,15 +307,14 @@ static std::vector<Entity> GetEntities() {
         uint64_t steamID = SafeRead<uint64_t>(controller + schema::m_steamID);
 
         Entity ent{};
-        ent.controller  = controller;
-        ent.pawn        = pawn;
-        ent.origin      = origin;
-        ent.health      = health;
-        ent.team        = team;
-        ent.isBot       = (steamID == 0);
+        ent.controller   = controller;
+        ent.pawn         = pawn;
+        ent.origin       = origin;
+        ent.health       = health;
+        ent.team         = team;
+        ent.isBot        = (steamID == 0) || (strncmp("BOT ", (char*)(controller + schema::m_iszPlayerName), 4) == 0);
         ent.boneArrayPtr = bonePtr;
-        SafeReadBuffer(controller + schema::m_iszPlayerName,
-                       ent.name, kMaxNameLen-1);
+        SafeReadBuffer(controller + schema::m_iszPlayerName, ent.name, kMaxNameLen-1);
         ent.name[kMaxNameLen-1] = '\0';
         for (int c = 0; ent.name[c]; c++)
             if ((unsigned char)ent.name[c] > 127 &&
@@ -347,44 +333,37 @@ static int GetLocalTeam() {
     return (team==2||team==3) ? team : -1;
 }
 
-// Читаем одну кость по индексу
 static bool GetBonePos(uintptr_t boneArrayPtr, int boneIdx, Vector3& out) {
     if (!boneArrayPtr || boneIdx < 0 || boneIdx >= kMaxBones) return false;
     BoneMatrix bm{};
     uintptr_t addr = boneArrayPtr + (uintptr_t)boneIdx * sizeof(BoneMatrix);
     if (!SafeReadBuffer(addr, &bm, sizeof(BoneMatrix))) return false;
     out = bm.origin();
-    // Нулевая кость — скорее всего не инициализирована
-    if (out.x == 0.f && out.y == 0.f && out.z == 0.f) return false;
+    if (out.x==0.f && out.y==0.f && out.z==0.f) return false;
     return true;
 }
 
 // ============================================================
-// Скелет — набор соединений (пар костей)
+// Скелет
 // ============================================================
 struct BonePair { int a, b; };
 static const BonePair kSkeleton[] = {
-    // Позвоночник
-    { bones::HEAD,       bones::NECK      },
-    { bones::NECK,       bones::SPINE2    },
-    { bones::SPINE2,     bones::SPINE1    },
-    { bones::SPINE1,     bones::PELVIS    },
-    // Левая рука
-    { bones::NECK,       bones::L_SHOULDER},
-    { bones::L_SHOULDER, bones::L_ELBOW   },
-    { bones::L_ELBOW,    bones::L_HAND    },
-    // Правая рука
-    { bones::NECK,       bones::R_SHOULDER},
-    { bones::R_SHOULDER, bones::R_ELBOW   },
-    { bones::R_ELBOW,    bones::R_HAND    },
-    // Левая нога
-    { bones::PELVIS,     bones::L_HIP     },
-    { bones::L_HIP,      bones::L_KNEE    },
-    { bones::L_KNEE,     bones::L_FOOT    },
-    // Правая нога
-    { bones::PELVIS,     bones::R_HIP     },
-    { bones::R_HIP,      bones::R_KNEE    },
-    { bones::R_KNEE,     bones::R_FOOT    },
+    { bones::HEAD,       bones::NECK       },
+    { bones::NECK,       bones::SPINE2     },
+    { bones::SPINE2,     bones::SPINE1     },
+    { bones::SPINE1,     bones::PELVIS     },
+    { bones::NECK,       bones::L_SHOULDER },
+    { bones::L_SHOULDER, bones::L_ELBOW    },
+    { bones::L_ELBOW,    bones::L_HAND     },
+    { bones::NECK,       bones::R_SHOULDER },
+    { bones::R_SHOULDER, bones::R_ELBOW    },
+    { bones::R_ELBOW,    bones::R_HAND     },
+    { bones::PELVIS,     bones::L_HIP      },
+    { bones::L_HIP,      bones::L_KNEE     },
+    { bones::L_KNEE,     bones::L_FOOT     },
+    { bones::PELVIS,     bones::R_HIP      },
+    { bones::R_HIP,      bones::R_KNEE     },
+    { bones::R_KNEE,     bones::R_FOOT     },
 };
 static constexpr int kSkeletonPairs = (int)(sizeof(kSkeleton)/sizeof(kSkeleton[0]));
 
@@ -392,17 +371,14 @@ static void DrawSkeleton(ImDrawList* dl, const Entity& e,
                           const Matrix4x4& vm, float sw, float sh, ImU32 col)
 {
     if (!e.boneArrayPtr) return;
-
     for (int p = 0; p < kSkeletonPairs; p++) {
         Vector3 posA{}, posB{};
         if (!GetBonePos(e.boneArrayPtr, kSkeleton[p].a, posA)) continue;
         if (!GetBonePos(e.boneArrayPtr, kSkeleton[p].b, posB)) continue;
-
         Vector3 sA{}, sB{};
         if (!WorldToScreen(posA, vm, sw, sh, sA)) continue;
         if (!WorldToScreen(posB, vm, sw, sh, sB)) continue;
-
-        dl->AddLine({sA.x, sA.y}, {sB.x, sB.y}, col, g_Config.skeletonThick);
+        dl->AddLine({sA.x,sA.y}, {sB.x,sB.y}, col, g_Config.skeletonThick);
     }
 }
 
@@ -445,13 +421,13 @@ static void DrawESP() {
         float height = f2.y - h2.y;
         if (height < 5.f || height > 2000.f) continue;
 
-        bool ally  = (localTeam != -1) && (e.team == localTeam);
+        bool ally = (localTeam != -1) && (e.team == localTeam);
         const float* c4raw = e.isBot ? g_Config.colBot
                            : (ally   ? g_Config.colAlly
                                      : g_Config.colEnemy);
         ImU32 col = IM_COL32(
-            (int)(c4raw[0]*255), (int)(c4raw[1]*255),
-            (int)(c4raw[2]*255), (int)(c4raw[3]*255));
+            (int)(c4raw[0]*255),(int)(c4raw[1]*255),
+            (int)(c4raw[2]*255),(int)(c4raw[3]*255));
 
         float bw = height * 0.45f;
         float l  = h2.x - bw*0.5f;
@@ -459,15 +435,13 @@ static void DrawESP() {
         float r  = h2.x + bw*0.5f;
         float b  = f2.y;
 
-        // Бокс
         if (g_Config.espBox) {
             dl->AddRect({l,t},{r,b}, IM_COL32(0,0,0,200),
-                        0.f, 0, g_Config.espBoxThick + 1.f);
+                        0.f, 0, g_Config.espBoxThick+1.f);
             dl->AddRect({l,t},{r,b}, col,
                         0.f, 0, g_Config.espBoxThick);
         }
 
-        // Хелсбар
         if (g_Config.espHealth && b > t) {
             float hp   = std::clamp((float)e.health/100.f, 0.f, 1.f);
             float bx   = l - 6.f;
@@ -475,23 +449,20 @@ static void DrawESP() {
             ImU32 hpCol = hp > 0.5f  ? IM_COL32(0,220,0,255)
                         : hp > 0.25f ? IM_COL32(255,180,0,255)
                                      : IM_COL32(255,40,40,255);
-            dl->AddRectFilled({bx,t},            {bx+4.f,b}, IM_COL32(40,40,40,180));
-            dl->AddRectFilled({bx,b-barH*hp},    {bx+4.f,b}, hpCol);
-            dl->AddRect      ({bx,t},            {bx+4.f,b}, IM_COL32(0,0,0,200));
+            dl->AddRectFilled({bx,t},          {bx+4.f,b}, IM_COL32(40,40,40,180));
+            dl->AddRectFilled({bx,b-barH*hp},  {bx+4.f,b}, hpCol);
+            dl->AddRect      ({bx,t},          {bx+4.f,b}, IM_COL32(0,0,0,200));
         }
 
-        // Имя
         if (g_Config.espName && e.name[0]) {
             ImVec2 ts = ImGui::CalcTextSize(e.name);
-            dl->AddText({h2.x - ts.x*0.5f, t - ts.y - 2.f},
+            dl->AddText({h2.x-ts.x*0.5f, t-ts.y-2.f},
                         IM_COL32(255,255,255,220), e.name);
         }
 
-        // Snaplines
         if (g_Config.espSnaplines)
-            dl->AddLine({sw*0.5f, sh}, {h2.x, b}, col, 1.f);
+            dl->AddLine({sw*0.5f,sh}, {h2.x,b}, col, 1.f);
 
-        // Скелет
         if (g_Config.espSkeleton) {
             const float* sc = g_Config.colSkeleton;
             ImU32 skelCol = IM_COL32(
@@ -511,7 +482,6 @@ static void DrawMenu() {
     ImGui::Begin("CS2 Internal - Nyx", nullptr,
                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
 
-    // Debug
     ImGui::TextColored({1,1,0,1}, "--- DEBUG ---");
     ImGui::Text("Client: 0x%llX", (unsigned long long)g_ClientBase);
     ImGui::Text("GameRules: %s", g_DebugGameRules.load() ? "OK" : "MISSING");
@@ -520,7 +490,6 @@ static void DrawMenu() {
     ImGui::Text("Entities: %d", g_DebugEntities.load());
     ImGui::Separator();
 
-    // ESP
     if (ImGui::CollapsingHeader("ESP", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::Checkbox("Enable ESP",  &g_Config.espEnabled);
         ImGui::Indent(20.f);
@@ -531,22 +500,21 @@ static void DrawMenu() {
         ImGui::Checkbox("Name",      &g_Config.espName);      ImGui::SameLine();
         ImGui::Checkbox("Snaplines", &g_Config.espSnaplines);
         ImGui::Checkbox("Skeleton",  &g_Config.espSkeleton);
-        ImGui::SliderFloat("Box Thick",      &g_Config.espBoxThick,   1.f, 5.f, "%.1f");
+        ImGui::SliderFloat("Box Thick",      &g_Config.espBoxThick,   1.f, 5.f,  "%.1f");
         ImGui::SliderFloat("Skeleton Thick", &g_Config.skeletonThick, 0.5f, 4.f, "%.1f");
-
-        ImGui::ColorEdit4("Enemy",    g_Config.colEnemy,    ImGuiColorEditFlags_NoInputs);
-        ImGui::SameLine();
-        ImGui::ColorEdit4("Ally",     g_Config.colAlly,     ImGuiColorEditFlags_NoInputs);
-        ImGui::SameLine();
-        ImGui::ColorEdit4("Bot",      g_Config.colBot,      ImGuiColorEditFlags_NoInputs);
-        ImGui::SameLine();
-        ImGui::ColorEdit4("Skeleton", g_Config.colSkeleton, ImGuiColorEditFlags_NoInputs);
+        ImGui::ColorEdit4("Enemy",    g_Config.colEnemy,
+                          ImGuiColorEditFlags_NoInputs); ImGui::SameLine();
+        ImGui::ColorEdit4("Ally",     g_Config.colAlly,
+                          ImGuiColorEditFlags_NoInputs); ImGui::SameLine();
+        ImGui::ColorEdit4("Bot",      g_Config.colBot,
+                          ImGuiColorEditFlags_NoInputs); ImGui::SameLine();
+        ImGui::ColorEdit4("Skeleton", g_Config.colSkeleton,
+                          ImGuiColorEditFlags_NoInputs);
         ImGui::Unindent(20.f);
     }
 
     ImGui::Separator();
 
-    // Config кнопки
     if (ImGui::CollapsingHeader("Config", ImGuiTreeNodeFlags_DefaultOpen)) {
         float bw = (ImGui::GetContentRegionAvail().x - 8.f) * 0.5f;
         if (ImGui::Button("Save Config", {bw, 28})) {
@@ -558,9 +526,8 @@ static void DrawMenu() {
             LoadConfig(g_Config);
             ImGui::OpenPopup("##loaded");
         }
-        // Мини-попапы подтверждения
         if (ImGui::BeginPopup("##saved"))  {
-            ImGui::TextColored({0,1,0,1}, "Saved!"); ImGui::EndPopup();
+            ImGui::TextColored({0,1,0,1}, "Saved!");  ImGui::EndPopup();
         }
         if (ImGui::BeginPopup("##loaded")) {
             ImGui::TextColored({0,1,1,1}, "Loaded!"); ImGui::EndPopup();
@@ -577,7 +544,7 @@ static void DrawMenu() {
 }
 
 // ============================================================
-// WndProc hook
+// WndProc
 // ============================================================
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND,UINT,WPARAM,LPARAM);
 static WNDPROC oWndProc = nullptr;
@@ -667,7 +634,6 @@ static HRESULT __stdcall HookedPresent(IDXGISwapChain* sc, UINT sync, UINT flags
             ImGui_ImplWin32_Init(g_hWnd);
             ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
             ImGui::StyleColorsDark();
-            // Загружаем конфиг при старте
             LoadConfig(g_Config);
             g_InitDone.store(true);
         }
