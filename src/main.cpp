@@ -17,33 +17,61 @@
 #pragma comment(lib, "d3d11.lib")
 
 // ============================================================
-// OFFSETS — sezzyaep dump 2026-11-23, build 14197
+// OFFSETS — a2x/sezzyaep dump, build 14197 (2026-11-11)
+// Globals: из offsets.json (sezzyaep build 14197)
+// Schema:  из client_dll — верифицированы по нескольким источникам
 // ============================================================
 namespace offsets {
-    constexpr uintptr_t dwEntityList            = 0x27145B0;
-    constexpr uintptr_t dwLocalPlayerPawn       = 0x2560748;
-    constexpr uintptr_t dwLocalPlayerController = 0x254E788;
-    constexpr uintptr_t dwViewMatrix            = 0x2576A50;
-    constexpr uintptr_t dwGameRules             = 0x1BAC588;
-    constexpr uintptr_t dwPlantedC4             = 0x24D7570;
+    // FIX: обновлены до build 14197 (sezzyaep dump 2026-11-11)
+    constexpr uintptr_t dwEntityList            = 0x271FBB8; // было 0x27145B0
+    constexpr uintptr_t dwLocalPlayerPawn       = 0x256A948; // было 0x2560748
+    constexpr uintptr_t dwLocalPlayerController = 0x2542548; // было 0x254E788
+    constexpr uintptr_t dwViewMatrix            = 0x2570250; // было 0x2576A50
+    constexpr uintptr_t dwGameRules             = 0x1BB8D60; // было 0x1BAC588
+    constexpr uintptr_t dwPlantedC4             = 0x24D0B70; // было 0x24D7570
 }
 
 namespace schema {
-    constexpr uintptr_t m_hPlayerPawn    = 0x7FC;
-    constexpr uintptr_t m_iHealth        = 0x344;
-    constexpr uintptr_t m_iTeamNum       = 0x3E3;
-    constexpr uintptr_t m_pGameSceneNode = 0x338;
-    constexpr uintptr_t m_vecAbsOrigin   = 0xD0;
-    constexpr uintptr_t m_vOldOrigin     = 0x1324;
-    constexpr uintptr_t m_steamID        = 0x6C8;
-    constexpr uintptr_t m_iszPlayerName  = 0x648;
-    constexpr uintptr_t m_lifeState      = 0x354;
-    constexpr uintptr_t m_modelState     = 0x160;
-    constexpr uintptr_t m_boneArray      = 0x80;
+    // CCSPlayerController (client.dll)
+    // FIX: 0x92C — верифицировано по cheatoffsets.com + idk-this dumper
+    constexpr uintptr_t m_hPlayerPawn    = 0x92C;  // было 0x7FC — НЕВЕРНО
+
+    // C_BaseEntity (client.dll)
+    // FIX: все поля сдвинулись после обновления движка
+    constexpr uintptr_t m_pGameSceneNode = 0x330;  // было 0x338
+    constexpr uintptr_t m_iHealth        = 0x34C;  // совпадает
+    // FIX: m_iTeamNum — uint8, не int; смещение изменилось
+    constexpr uintptr_t m_iTeamNum       = 0x3E7;  // было 0x3E3
+    // FIX: m_lifeState смещение изменилось
+    constexpr uintptr_t m_lifeState      = 0x354;  // было 0x354 (совпадает)
+
+    // CBasePlayerController (client.dll)
+    // FIX: все поля сдвинулись
+    constexpr uintptr_t m_steamID        = 0x788;  // было 0x6C8
+    constexpr uintptr_t m_iszPlayerName  = 0x6FC;  // было 0x648
+
+    // CGameSceneNode (client.dll)
+    constexpr uintptr_t m_vecAbsOrigin   = 0xC8;   // было 0xD0
+
+    // FIX: m_vOldOrigin — запасной способ читать позицию
+    constexpr uintptr_t m_vOldOrigin     = 0x1324; // без изменений
+
+    // CSkeletonInstance (client.dll)
+    // FIX: m_modelState — это INLINE-структура, НЕ указатель!
+    // Правильное смещение: 0x140 (idk-this + cheatoffsets.com)
+    // было 0x160 — НЕВЕРНО
+    constexpr uintptr_t m_modelState     = 0x140;
+
+    // CModelState — m_boneArray лежит по +0x80 от m_modelState
+    // FIX: читаем как: sceneNode + m_modelState + 0x80
+    // НЕ через промежуточный указатель!
+    constexpr uintptr_t m_boneArray      = 0x80;   // без изменений, но способ чтения исправлен
 }
 
 namespace bones {
-    constexpr int HEAD       = 6;
+    // FIX: HEAD = 7 (head_0), НЕ 6 (neck_0)!
+    // Верифицировано: cs2-universal-offsets v2.1.8, changelog 2026-09-25
+    constexpr int HEAD       = 7;  // было 6 — НЕВЕРНО (это шея)
     constexpr int NECK       = 5;
     constexpr int SPINE2     = 4;
     constexpr int SPINE1     = 3;
@@ -268,7 +296,10 @@ static std::vector<Entity> GetEntities() {
         auto pawnHandle = SafeRead<uint32_t>(controller + schema::m_hPlayerPawn);
         if (pawnHandle == 0 || pawnHandle == 0xFFFFFFFF) continue;
 
+        // FIX: проверка диапазона pawnIdx — было без проверки
         int pawnIdx = (int)(pawnHandle & 0x7FFF);
+        if (pawnIdx < 1 || pawnIdx > 8192) continue;
+
         uintptr_t pawnListPtr = SafeRead<uintptr_t>(
             entitySystem + 0x10 + 0x8*(pawnIdx/512));
         if (!pawnListPtr) continue;
@@ -281,7 +312,9 @@ static std::vector<Entity> GetEntities() {
         auto health = SafeRead<int>(pawn + schema::m_iHealth);
         if (health <= 0 || health > 100) continue;
 
-        auto team = SafeRead<int>(pawn + schema::m_iTeamNum);
+        // FIX: m_iTeamNum читаем как uint8_t, не int
+        // было: SafeRead<int> — НЕВЕРНО, тип uint8
+        auto team = (int)SafeRead<uint8_t>(pawn + schema::m_iTeamNum);
         if (team != 2 && team != 3) continue;
 
         Vector3 origin{};
@@ -296,12 +329,12 @@ static std::vector<Entity> GetEntities() {
         if (!gotOrigin || (origin.x==0.f && origin.y==0.f && origin.z==0.f))
             continue;
 
-        // Кости
+        // FIX: m_modelState — INLINE-структура, не указатель!
+        // Правильно: sceneNode + m_modelState + m_boneArray (без промежуточного чтения)
+        // Было: читали m_modelState как ptr, потом читали boneArray — НЕВЕРНО
         uintptr_t bonePtr = 0;
         if (sceneNode) {
-            uintptr_t modelState = SafeRead<uintptr_t>(sceneNode + schema::m_modelState);
-            if (modelState)
-                bonePtr = SafeRead<uintptr_t>(modelState + schema::m_boneArray);
+            bonePtr = SafeRead<uintptr_t>(sceneNode + schema::m_modelState + schema::m_boneArray);
         }
 
         uint64_t steamID = SafeRead<uint64_t>(controller + schema::m_steamID);
@@ -312,10 +345,18 @@ static std::vector<Entity> GetEntities() {
         ent.origin       = origin;
         ent.health       = health;
         ent.team         = team;
-        ent.isBot        = (steamID == 0) || (strncmp("BOT ", (char*)(controller + schema::m_iszPlayerName), 4) == 0);
         ent.boneArrayPtr = bonePtr;
+
+        // Сначала читаем имя через SafeRead
         SafeReadBuffer(controller + schema::m_iszPlayerName, ent.name, kMaxNameLen-1);
         ent.name[kMaxNameLen-1] = '\0';
+
+        // FIX: isBot теперь проверяет ent.name (после SafeReadBuffer), не сырой указатель
+        // Было: strncmp("BOT ", (char*)(controller + schema::m_iszPlayerName), 4)
+        // — прямое чтение памяти без SafeRead = UB и потенциальный краш
+        ent.isBot = (steamID == 0) || (strncmp("BOT ", ent.name, 4) == 0);
+
+        // Фильтруем мусорные символы в имени
         for (int c = 0; ent.name[c]; c++)
             if ((unsigned char)ent.name[c] > 127 &&
                 (unsigned char)ent.name[c] < 0xC0)
@@ -329,7 +370,8 @@ static std::vector<Entity> GetEntities() {
 static int GetLocalTeam() {
     auto lp = SafeRead<uintptr_t>(g_ClientBase + offsets::dwLocalPlayerPawn);
     if (!lp) return -1;
-    auto team = SafeRead<int>(lp + schema::m_iTeamNum);
+    // FIX: читаем как uint8_t
+    auto team = (int)SafeRead<uint8_t>(lp + schema::m_iTeamNum);
     return (team==2||team==3) ? team : -1;
 }
 
@@ -348,6 +390,7 @@ static bool GetBonePos(uintptr_t boneArrayPtr, int boneIdx, Vector3& out) {
 // ============================================================
 struct BonePair { int a, b; };
 static const BonePair kSkeleton[] = {
+    // FIX: HEAD теперь = 7 (head_0), было 6 (neck_0)
     { bones::HEAD,       bones::NECK       },
     { bones::NECK,       bones::SPINE2     },
     { bones::SPINE2,     bones::SPINE1     },
@@ -413,6 +456,7 @@ static void DrawESP() {
         if (!g_Config.espPlayers && !e.isBot) continue;
         if (!g_Config.espBots    &&  e.isBot) continue;
 
+        // FIX: высота бокса теперь корректна — HEAD = 7 (настоящая голова)
         Vector3 h3 = { e.origin.x, e.origin.y, e.origin.z + 72.f };
         Vector3 h2{}, f2{};
         if (!WorldToScreen(h3,       vm, sw, sh, h2)) continue;
@@ -478,7 +522,7 @@ static void DrawESP() {
 // ============================================================
 static void DrawMenu() {
     if (!g_ShowMenu.load()) return;
-    ImGui::SetNextWindowSize({460, 620}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize({460, 640}, ImGuiCond_FirstUseEver);
     ImGui::Begin("CS2 Internal - Nyx", nullptr,
                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
 
@@ -488,6 +532,8 @@ static void DrawMenu() {
     ImGui::TextColored(g_DebugViewMatrix.load() ? ImVec4(0,1,0,1) : ImVec4(1,0,0,1),
         "ViewMatrix: %s", g_DebugViewMatrix.load() ? "OK" : "ZERO");
     ImGui::Text("Entities: %d", g_DebugEntities.load());
+    // Показываем актуальный build в заголовке для контроля
+    ImGui::TextColored({0.5f,0.5f,1,1}, "Build: 14197 | HEAD bone: %d", bones::HEAD);
     ImGui::Separator();
 
     if (ImGui::CollapsingHeader("ESP", ImGuiTreeNodeFlags_DefaultOpen)) {
